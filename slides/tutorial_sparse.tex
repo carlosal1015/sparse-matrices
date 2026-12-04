@@ -1,0 +1,128 @@
+\documentclass[aspectratio=169]{beamer}
+\usetheme{Madrid}
+\usecolortheme{default}
+
+\usepackage[utf8]{inputenc}
+\usepackage[spanish]{babel}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{minted}
+
+\setminted{
+  fontsize=\footnotesize,
+  breaklines=true,
+  frame=lines,
+  bgcolor=gray!5
+}
+
+\title[Matrices Dispersas]{Uso de Matrices Dispersas en Python (\texttt{scipy.sparse})}
+\subtitle{De 2\,GiB a $\sim$1\,MiB y aplicaciones en EDP}
+\author{Tutorial de Simulación Numérica}
+\date{\today}
+
+\begin{document}
+
+\begin{frame}
+  \titlepage
+\end{frame}
+
+\begin{frame}{Agenda}
+  \tableofcontents
+\end{frame}
+
+\section{Motivación y Memoria}
+
+\begin{frame}{¿Por qué matrices dispersas? (2\,GiB vs $\sim$1\,MiB)}
+  Para una matriz $A \in \mathbb{R}^{N \times N}$ en \texttt{float64} ($8$\,bytes/elemento) con $N = 16\,384$ ($128 \times 128$):
+  \begin{itemize}
+    \item \textbf{Densa}: $16\,384^2 \times 8 = 2\,147\,483\,648\text{ B} = \mathbf{2\text{ GiB}}$.
+    \item \textbf{CSR} (5 puntos/fila, $\text{nnz} \approx 81\,920$): $\approx \mathbf{1.0\text{ MiB}}$.
+  \end{itemize}
+  \begin{center}
+    \includegraphics[width=0.82\textwidth]{../figures/memory_comparison.png}
+  \end{center}
+\end{frame}
+
+\begin{frame}{Formatos principales en \texttt{scipy.sparse}}
+  \begin{itemize}
+    \item \textbf{COO} (\texttt{coo\_matrix}): tripletas \texttt{(fila, columna, valor)}. Ideal para ensamblaje incremental (FEM/FVM).
+    \item \textbf{CSR} (\texttt{csr\_matrix}): compresión por filas (\texttt{data}, \texttt{indices}, \texttt{indptr}). Óptimo para $Ax$ y \texttt{spsolve}.
+    \item \textbf{CSC} (\texttt{csc\_matrix}): compresión por columnas. Óptimo para factorización \texttt{splu}.
+    \item \textbf{DIA} (\texttt{dia\_matrix}): almacenamiento por diagonales para mallas regulares.
+  \end{itemize}
+\end{frame}
+
+\section{Diferencias Finitas: Laplace y Poisson}
+
+\begin{frame}[fragile]{Laplace y Poisson 2D (FDM) con \texttt{sp.diags}}
+  Stencil de 5 puntos:
+  $\frac{-u_{i-1,j}+2u_{i,j}-u_{i+1,j}}{h_x^2} + \frac{-u_{i,j-1}+2u_{i,j}-u_{i,j+1}}{h_y^2} = f_{i,j}$.
+  \begin{minted}{python}
+A = sp.diags(
+    [main_diag, off_x, off_x, off_y, off_y],
+    offsets=[0, -1, 1, -nx, nx],
+    format="csr",
+    dtype=np.float64,
+)
+u = spsolve(A, b)
+  \end{minted}
+\end{frame}
+
+\begin{frame}{Resultados: Laplace y Poisson 2D (FDM)}
+  \begin{columns}
+    \column{0.5\textwidth}
+      \includegraphics[width=\textwidth]{../figures/laplace_fdm.png}
+    \column{0.5\textwidth}
+      \includegraphics[width=\textwidth]{../figures/poisson_fdm.png}
+  \end{columns}
+\end{frame}
+
+\section{FEM y FVM: Calor y Transporte}
+
+\begin{frame}[fragile]{Calor (FEM $P_1$) y Transporte (FVM) con \texttt{coo\_matrix}}
+  Ensamblaje por tripletas acumulado automáticamente al convertir a CSR:
+  \begin{minted}{python}
+K = sp.coo_matrix((k_vals, (rows, cols)), shape=(n, n)).tocsr()
+M = sp.coo_matrix((m_vals, (rows, cols)), shape=(n, n)).tocsr()
+# Euler implícito: (M + dt * K) u^{n+1} = M u^n
+u = spsolve(M + dt * K, M @ u)
+  \end{minted}
+\end{frame}
+
+\begin{frame}{Resultados: Calor (FEM) y Transporte (FVM)}
+  \begin{columns}
+    \column{0.5\textwidth}
+      \includegraphics[width=\textwidth]{../figures/heat_fem.png}
+    \column{0.5\textwidth}
+      \includegraphics[width=\textwidth]{../figures/transport_fvm.png}
+  \end{columns}
+\end{frame}
+
+\section{Fluidos: Stokes y Navier-Stokes ($P_2/P_1$)}
+
+\begin{frame}[fragile]{Punto silla, \texttt{bmat}, \texttt{splu} y \texttt{LinearOperator}}
+  Sistema mixto Taylor-Hood $\begin{pmatrix} F & B^T \\ B & 0 \end{pmatrix}\begin{pmatrix}\mathbf{u}\\p\end{pmatrix} = \begin{pmatrix}\mathbf{f}\\g\end{pmatrix}$:
+  \begin{minted}{python}
+K_blk = sp.bmat([[F_ff, B_ff.T], [B_ff, None]], format="csr")
+lu_F = splu(F_ff.tocsc())
+S_op = LinearOperator((n_p, n_p), matvec=lambda v: B_ff @ lu_F.solve(B_ff.T @ v))
+# Stokes (SPD): cg(S_op, rhs) | Navier-Stokes (no sim.): gmres(S_op, rhs)
+  \end{minted}
+\end{frame}
+
+\begin{frame}{Stokes 2D y Navier-Stokes Estacionario 2D}
+  \begin{columns}
+    \column{0.5\textwidth}
+      \includegraphics[width=\textwidth]{../figures/stokes_th.png}
+    \column{0.5\textwidth}
+      \includegraphics[width=\textwidth]{../figures/navier_stokes_th.png}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Navier-Stokes No Estacionario: IMEX y Chorin-Temam}
+  \begin{center}
+    \includegraphics[width=0.92\textwidth]{../figures/navier_stokes_unsteady.png}
+  \end{center}
+\end{frame}
+
+\end{document}
